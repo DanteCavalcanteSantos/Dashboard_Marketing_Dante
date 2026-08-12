@@ -1,12 +1,8 @@
 # Dashboard de Marketing Digital — três plataformas, um único painel de KPIs
 
 Integração de Google Analytics, Google Ads e Meta Ads em SQL Server, consolidada em um
-modelo de Power BI que calcula CPC, CPM, CTR, taxa de conversão e LTV lado a lado — sem
-depender de exportar planilha de cada plataforma toda semana.
-
-<!-- Exporte a página principal do Power BI para img/dashboard.png e descomente a linha:
-![Dashboard de Marketing](img/dashboard.png)
--->
+modelo de Power BI que calcula CPC, CPM, CTR, CPV e ROAS lado a lado — sem depender de
+exportar planilha de cada plataforma toda semana.
 
 ## Problema
 
@@ -83,27 +79,55 @@ SELECT id, date,
 FROM ga;
 ```
 
-**4. KPIs no Power BI** — `Dashboard_Geral.pbix`
+**4. Modelo e KPIs no Power BI** — `Dashboard_Geral.pbix`
 
-| KPI | Leitura |
-|---|---|
-| **CPC** | custo por clique — quanto custa trazer uma pessoa |
-| **CPM** | custo por mil impressões — quanto custa ser visto |
-| **CTR** | cliques ÷ impressões — se a criação está funcionando |
-| **Taxa de conversão** | transações ÷ sessões |
-| **Retenção de vídeo** | quartis 25/50/75/100% — onde a audiência abandona |
-| **LTV** | valor no tempo, adaptado (ver nota) |
+O modelo tem cinco tabelas: `Tabela_GoogleAds`, `Tabela_GoogleAnalytics`, `Tabela_Meta`, uma
+`Calendario` comum às três — que permite filtrar as plataformas pelo mesmo eixo de tempo — e
+uma tabela `Medidas` dedicada, sem dados, só para organizar os cálculos.
 
-> **Nota metodológica sobre o LTV:** a base não tem identificador de cliente, apenas de
-> transação. O LTV aqui é calculado sobre transações, não sobre clientes únicos — é uma
-> aproximação de valor médio por transação no período e não substitui um LTV real de coorte.
-> A limitação está registrada porque muda como o número deve ser lido.
+Métricas de **custo e eficiência**, calculadas por plataforma porque cada uma tem sua própria
+definição de clique (`clicks` no Google Ads, `link_clicks` no Meta):
+
+| Medida | Google Ads | Meta | Leitura |
+|---|---|---|---|
+| CPC — custo por clique | `CPC_GADS` | `CPC_Meta` | quanto custa trazer uma pessoa |
+| CPM — custo por mil impressões | `CPM_GADS` | `CPM_META` | quanto custa ser visto |
+| CTR — taxa de cliques | `CTR_GADS` | `CTR_META` | se a criação está funcionando |
+| CPV — custo por visualização | `CPV_GADS` | `CPV_META` | eficiência das campanhas de vídeo |
+
+Métricas de **resultado**, consolidadas:
+
+- `Receita_Total` e `Custo_Total` — as duas pontas do investimento.
+- `ROAS` — retorno sobre o investimento em anúncios; a resposta direta a "quanto voltou por
+  real gasto".
+- `CR_GA` — taxa de conversão medida no Google Analytics.
+- `Total_impressoes` e `Total_Clicks` — volume agregado das plataformas.
+- `Funil_Sessoes_Index`, `Funil_Cliques_Index`, `Funil_Transacoes_Index` — os três degraus do
+  funil normalizados em índice, o que permite comparar a queda entre etapas mesmo com as
+  métricas em escalas muito diferentes.
+- `Atualizacao` — carimbo da última atualização, visível no relatório.
+
+As colunas de retenção de vídeo (`watch_25`, `watch_50`, `watch_75`, `watch_100`) estão
+disponíveis nas duas plataformas de mídia paga e mostram onde a audiência abandona.
+
+> **Nota sobre LTV:** o cálculo de lifetime value precisaria da entidade "cliente", que estas
+> tabelas não têm — elas registram *transações*, não clientes identificados. Uma adaptação
+> usando transações como proxy chegou a ser estudada, mas **não está implementada no modelo
+> atual**. Fica como evolução, caso o projeto passe a consumir uma base com identificação de
+> cliente.
+
+**5. Páginas do relatório**
+
+- **Geral** — visão consolidada das três plataformas.
+- **Google Ads**, **Meta**, **Google Analytics** — uma página por fonte, para descer ao
+  detalhe de campanha sem perder o contexto do filtro.
 
 ## Stack
 
 ![SQL Server](https://img.shields.io/badge/SQL_Server-CC2927?style=flat&logo=microsoftsqlserver&logoColor=white)
 ![T-SQL](https://img.shields.io/badge/T--SQL-CC2927?style=flat&logo=microsoftsqlserver&logoColor=white)
 ![Power BI](https://img.shields.io/badge/Power_BI-F2C811?style=flat&logo=powerbi&logoColor=black)
+![DAX](https://img.shields.io/badge/DAX-F2C811?style=flat&logo=powerbi&logoColor=black)
 
 ## Como reproduzir
 
@@ -112,8 +136,8 @@ FROM ga;
 2. Execute `Querys/view_ga.sql`, `view_gads.sql` e `view_meta.sql` para criar as views.
 3. Abra `Dashboard_Geral.pbix` e aponte a conexão para a sua instância.
 
-> Requer .NET Framework 4.8 e uma versão recente do Power BI Desktop — ver
-> [Solução de problemas](#solução-de-problemas).
+> Requer .NET Framework 4.8 e uma versão recente do Power BI Desktop. Erros de conexão entre
+> Power BI e SQL Server estão documentados em [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ## Estrutura
 
@@ -129,49 +153,9 @@ FROM ga;
 │   ├── view_gads.sql             view do Google Ads
 │   └── view_meta.sql             view do Meta Ads
 ├── Figuras/                      planos de fundo e ícones do painel
-└── Erros/                        registro de troubleshooting
+├── Erros/                        prints do troubleshooting
+└── TROUBLESHOOTING.md            erros de conexão e referências de métricas
 ```
-
-## Solução de problemas
-
-**`System.EnterpriseServices` ao conectar o Power BI ao SQL Server**
-
-```
-Falha ao carregar o arquivo do assembly 'System.EnterpriseServices, Version=4.0.0.0,
-Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a' para o tipo de fonte de dados 'SQL'
-```
-
-Acontece quando o Power BI Desktop está desatualizado e roda sobre uma versão antiga do
-gateway de dados. O Power BI depende de componentes do .NET Framework para inicializar os
-conectores e assemblies de acesso ao SQL Server.
-
-Resolvido com duas ações:
-
-1. **Atualizar o .NET Framework para 4.8** — ver
-   [Microsoft Learn](https://learn.microsoft.com/pt-br/power-bi/connect-data/desktop-error-launching-desktop).
-
-   ![Atualização do .NET Framework](Erros/.NetFramework.png)
-
-2. **Reinstalar o Power BI Desktop** pela Microsoft Store.
-   Versão anterior: `2.142.928.0` 64-bit (abril/2025) · versão que resolveu:
-   `2.149.1429.0` 64-bit (novembro/2025).
-
-   ![Erro resolvido](Erros/Erro%20resolvido.png)
-
-Discussão relacionada:
-[serverfault.com](https://serverfault.com/questions/1142336/system-enterpriseservices-error-when-trying-to-connect-excel-or-powerbi-to-a-sql)
-
-## Referências de métricas
-
-- [CPC — custo por clique](https://convertanaweb.com.br/calculadora-de-cpc-custo-por-clique/)
-- [CPM — custo por mil impressões](https://blog.aqui.eletromidia.com.br/o-que-e-cpm/)
-- [CTR — taxa de cliques](https://sebrae.com.br/sites/PortalSebrae/o-que-e-ctr-no-marketing-digital-e-como-melhorar,bd09941d02597810VgnVCM1000001b00320aRCRD)
-- [CPV — custo por visita](https://www.ekyte.com/guide/pt-br/conceitos/custo-por-visita-cpv-no-marketing-digital-como-calcular-e-usar/)
-- [Impressão em marketing digital](https://agencianovaacao.com.br/dicionario-de-marketing/o-que-e-impressao-no-marketing-digital/)
-- [Engajamento com o conteúdo](https://clickup.com/pt-BR/blog/474043/engajamento-com-o-conteudo)
-- [LTV — lifetime value](https://www.docusign.com/pt-br/blog/ltv)
-- [Conversões no Google Analytics](https://support.google.com/analytics/answer/12159447?hl=pt-BR)
-- [Lei de Pareto](https://genyo.com.br/lei-de-pareto/)
 
 ## Contato
 
@@ -185,11 +169,12 @@ Dante Cavalcante — análise de dados e Business Intelligence
 **Digital Marketing Dashboard — three platforms, one KPI panel**
 
 Google Analytics, Google Ads and Meta Ads normalized into a single SQL Server model and
-consumed by Power BI through views, exposing CPC, CPM, CTR, conversion rate, video retention
-quartiles and LTV side by side.
+consumed by Power BI through views. Cost and efficiency KPIs (CPC, CPM, CTR, CPV) are
+calculated per platform, since each one defines a click differently; revenue-side metrics
+(ROAS, conversion rate, funnel indexes) are consolidated across sources.
 
 **Note:** the dataset is synthetic, generated in T-SQL to simulate 90 days across 3 accounts.
 The project demonstrates schema design and cross-platform normalization, not the analysis of
 a real advertiser.
 
-Stack: SQL Server (T-SQL), Power BI.
+Stack: SQL Server (T-SQL), Power BI, DAX.
