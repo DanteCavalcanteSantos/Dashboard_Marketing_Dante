@@ -1,42 +1,180 @@
-#Projeto em Marketing Digital
+# Dashboard de Marketing Digital — três plataformas, um único painel de KPIs
 
-##KPI'S
+Integração de Google Analytics, Google Ads e Meta Ads em SQL Server, consolidada em um
+modelo de Power BI que calcula CPC, CPM, CTR, CPV e ROAS lado a lado — sem depender de
+exportar planilha de cada plataforma toda semana.
 
-## Erro de conexão Power Bi x SQL Server (System. EnterpriseServices)
+## Problema
 
-Durante o projeto, durante o carregamento dos dados no Power Bi para teste, ocorreu o erro -> "Detalhes: "Falha ao carregar o arquivo do assembly ''System.EnterpriseServices, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a'' para o tipo de fonte de dados ''SQL''""
+Quem anuncia em mais de uma plataforma vive o mesmo problema: cada painel nativo tem sua
+própria definição de clique, de impressão e de conversão. Comparar o custo por aquisição do
+Google com o do Meta vira um exercício de planilha manual, refeito toda semana, com erro
+embutido.
 
-Este erro ocorre quando o Power Bi não está atualizado e estão executando em versões anteriores do gateway de dados.
+O projeto resolve isso na origem: normaliza as três fontes em um único banco, com chave de
+origem (`source_system`) e nomenclatura unificada, para que o Power BI leia um modelo só.
 
-Com auxilio da inteligência artificial e pesquisas na internet encontrei a seguinte solução:
+## Dados
 
-1 - Atualização do .Net Framework 4.8 
+> **Aviso de transparência:** os dados são **sintéticos**, gerados por T-SQL com
+> `CHECKSUM(NEWID())` para simular 90 dias de operação a partir de 01/01/2024 em 3 contas.
+> Não há dado de cliente real. O objetivo do projeto é a modelagem — o esquema, a
+> normalização entre plataformas e as métricas — não a análise de um anunciante específico.
 
-![.netframework](C:\Users\dante\OneDrive\Documentos\9. Meus Projetos\Projetos Power Bi\Dashboard Marketing\Erros\.NetFramework.png)
+| Tabela | Origem simulada | Colunas-chave |
+|---|---|---|
+| `ga` | Google Analytics | sessões, transações, receita de transações, 3 metas de conversão, source/medium |
+| `gads` | Google Ads | custo, impressões, cliques, video views, retenção 25/50/75/100% |
+| `meta` | Meta Ads | custo, impressões, link clicks, video views, retenção 25/50/75/100% |
 
-Fonte: [Microsoft Learn — Error launching Power BI Desktop](https://learn.microsoft.com/pt-br/power-bi/connect-data/desktop-error-launching-desktop)
+Campanhas classificadas em Always On, Search, Awareness, Performance e Outros.
 
-Por que atualizar .Net Framework?
+## Solução
 
-Porque o Power Bi precisa de componentes do .NET Framework para inicializar conectores, assemblies e bibliotecas para acessar o SQL Server
+**1. Modelagem no SQL Server** — `Querys/Tabelas_Marketing.sql`
 
-2 - Atualização no Power Bi
+Criação das três tabelas com tipos explícitos e chave primária identity, seguida da carga.
+A classificação de campanha é resolvida no banco, não no Power BI:
 
-A minha versão do Power bi também estava comprometendo a conexão com o banco de dados, portanto, utilizei o microsoft store para desinstalar e instalar novamente.
+```sql
+CASE
+    WHEN source_medium IN ('always_on', 'facebook aon | conversoes',
+                           'instagram aon | conversoes', 'aon | google ads | conversoes',
+                           'aon | youtube | conversoes')          THEN 'Always On'
+    WHEN source_medium IN ('search conversoes',
+                           'search conversoes | Brand')           THEN 'Search'
+    WHEN source_medium IN ('Video | awareness')                   THEN 'Awareness'
+    WHEN source_medium IN ('influencer', 'sendmail / email',
+                           'push')                                THEN 'Performance'
+    ELSE 'Outros'
+END AS campaign
+```
 
-Versão anterior: 2.142.928.0 64 bit (abril de 2025)
+**2. Coluna de origem com constraint** — o que permite empilhar as três fontes sem perder
+rastreabilidade:
 
-Versão atual: 2.149.1429.0 64-bit (novembro de 2025)
+```sql
+ALTER TABLE ga   ADD source_system VARCHAR(10);
+ALTER TABLE ga   ADD CONSTRAINT df_ga_source_system   DEFAULT 'GA'   FOR source_system;
+ALTER TABLE gads ADD CONSTRAINT df_gads_source_system DEFAULT 'GADS' FOR source_system;
+ALTER TABLE meta ADD CONSTRAINT df_meta_source_system DEFAULT 'META' FOR source_system;
+```
 
-Links uteis: https://serverfault.com/questions/1142336/system-enterpriseservices-error-when-trying-to-connect-excel-or-powerbi-to-a-sql
-https://clickup.com/pt-BR/blog/474043/engajamento-com-o-conteudo
-https://convertanaweb.com.br/calculadora-de-cpc-custo-por-clique/
-https://agencianovaacao.com.br/dicionario-de-marketing/o-que-e-impressao-no-marketing-digital/
-https://www.ekyte.com/guide/pt-br/conceitos/custo-por-visita-cpv-no-marketing-digital-como-calcular-e-usar/
-https://blog.aqui.eletromidia.com.br/o-que-e-cpm/
-https://sebrae.com.br/sites/PortalSebrae/o-que-e-ctr-no-marketing-digital-e-como-melhorar,bd09941d02597810VgnVCM1000001b00320aRCRD
-https://support.google.com/analytics/answer/12159447?hl=pt-BR
-https://www.docusign.com/pt-br/blog/ltv?msockid=2b3232bc532e6728001f261c522e6641
-https://genyo.com.br/lei-de-pareto/
+**3. Views de consumo** — `Querys/view_ga.sql`, `view_gads.sql`, `view_meta.sql`
 
-Lifetime value sofreu uma adaptação para marketing, pois não temos a informação "cliente", porém, temos a informação de "transações"
+O Power BI nunca lê a tabela física. Lê views que já entregam os nomes em português e o
+recorte necessário, isolando o relatório de mudanças no esquema:
+
+```sql
+CREATE VIEW vw_ga1 AS
+SELECT id, date,
+       account_id           AS id_conta,
+       source_medium        AS recursos,
+       campaign             AS campanha,
+       sessions             AS sessoes,
+       transactions         AS transacoes,
+       transactions_revenue AS transacoes_receita,
+       goal1_competions, goal2_competions, goal3_competions,
+       source_system
+FROM ga;
+```
+
+**4. Modelo e KPIs no Power BI** — `Dashboard_Geral.pbix`
+
+O modelo tem cinco tabelas: `Tabela_GoogleAds`, `Tabela_GoogleAnalytics`, `Tabela_Meta`, uma
+`Calendario` comum às três — que permite filtrar as plataformas pelo mesmo eixo de tempo — e
+uma tabela `Medidas` dedicada, sem dados, só para organizar os cálculos.
+
+Métricas de **custo e eficiência**, calculadas por plataforma porque cada uma tem sua própria
+definição de clique (`clicks` no Google Ads, `link_clicks` no Meta):
+
+| Medida | Google Ads | Meta | Leitura |
+|---|---|---|---|
+| CPC — custo por clique | `CPC_GADS` | `CPC_Meta` | quanto custa trazer uma pessoa |
+| CPM — custo por mil impressões | `CPM_GADS` | `CPM_META` | quanto custa ser visto |
+| CTR — taxa de cliques | `CTR_GADS` | `CTR_META` | se a criação está funcionando |
+| CPV — custo por visualização | `CPV_GADS` | `CPV_META` | eficiência das campanhas de vídeo |
+
+Métricas de **resultado**, consolidadas:
+
+- `Receita_Total` e `Custo_Total` — as duas pontas do investimento.
+- `ROAS` — retorno sobre o investimento em anúncios; a resposta direta a "quanto voltou por
+  real gasto".
+- `CR_GA` — taxa de conversão medida no Google Analytics.
+- `Total_impressoes` e `Total_Clicks` — volume agregado das plataformas.
+- `Funil_Sessoes_Index`, `Funil_Cliques_Index`, `Funil_Transacoes_Index` — os três degraus do
+  funil normalizados em índice, o que permite comparar a queda entre etapas mesmo com as
+  métricas em escalas muito diferentes.
+- `Atualizacao` — carimbo da última atualização, visível no relatório.
+
+As colunas de retenção de vídeo (`watch_25`, `watch_50`, `watch_75`, `watch_100`) estão
+disponíveis nas duas plataformas de mídia paga e mostram onde a audiência abandona.
+
+> **Nota sobre LTV:** o cálculo de lifetime value precisaria da entidade "cliente", que estas
+> tabelas não têm — elas registram *transações*, não clientes identificados. Uma adaptação
+> usando transações como proxy chegou a ser estudada, mas **não está implementada no modelo
+> atual**. Fica como evolução, caso o projeto passe a consumir uma base com identificação de
+> cliente.
+
+**5. Páginas do relatório**
+
+- **Geral** — visão consolidada das três plataformas.
+- **Google Ads**, **Meta**, **Google Analytics** — uma página por fonte, para descer ao
+  detalhe de campanha sem perder o contexto do filtro.
+
+## Stack
+
+![SQL Server](https://img.shields.io/badge/SQL_Server-CC2927?style=flat&logo=microsoftsqlserver&logoColor=white)
+![T-SQL](https://img.shields.io/badge/T--SQL-CC2927?style=flat&logo=microsoftsqlserver&logoColor=white)
+![Power BI](https://img.shields.io/badge/Power_BI-F2C811?style=flat&logo=powerbi&logoColor=black)
+![DAX](https://img.shields.io/badge/DAX-F2C811?style=flat&logo=powerbi&logoColor=black)
+
+## Como reproduzir
+
+1. Execute `Querys/Tabelas_Marketing.sql` em uma instância SQL Server — cria e popula as três
+   tabelas com os dados sintéticos.
+2. Execute `Querys/view_ga.sql`, `view_gads.sql` e `view_meta.sql` para criar as views.
+3. Abra `Dashboard_Geral.pbix` e aponte a conexão para a sua instância.
+
+> Requer .NET Framework 4.8 e uma versão recente do Power BI Desktop. Erros de conexão entre
+> Power BI e SQL Server estão documentados em [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+## Estrutura
+
+```
+├── Dashboard_Geral.pbix          painel consolidado das três plataformas
+├── Querys/
+│   ├── Tabelas_Marketing.sql     DDL e carga das tabelas ga, gads e meta
+│   ├── Organizando_Tabelas.sql   ajuste de identificadores de conta
+│   ├── Cliente_SQL.sql           consultas de cliente
+│   ├── Query_FaturasSQL.sql      consultas de faturamento
+│   ├── Usuario_Query1.sql        consultas de usuário
+│   ├── view_ga.sql               view do Google Analytics
+│   ├── view_gads.sql             view do Google Ads
+│   └── view_meta.sql             view do Meta Ads
+├── Figuras/                      planos de fundo e ícones do painel
+├── Erros/                        prints do troubleshooting
+└── TROUBLESHOOTING.md            erros de conexão e referências de métricas
+```
+
+## Contato
+
+Dante Cavalcante — análise de dados e Business Intelligence
+📧 dante.cavalcante96@gmail.com
+
+---
+
+# English
+
+**Digital Marketing Dashboard — three platforms, one KPI panel**
+
+Google Analytics, Google Ads and Meta Ads normalized into a single SQL Server model and
+consumed by Power BI through views. Cost and efficiency KPIs (CPC, CPM, CTR, CPV) are
+calculated per platform, since each one defines a click differently; revenue-side metrics
+(ROAS, conversion rate, funnel indexes) are consolidated across sources.
+
+**Note:** the dataset is synthetic, generated in T-SQL to simulate 90 days across 3 accounts.
+The project demonstrates schema design and cross-platform normalization, not the analysis of
+a real advertiser.
+
+Stack: SQL Server (T-SQL), Power BI, DAX.
